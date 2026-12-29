@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Star-net / Gibit H80G (China Unicom custom GPON ONU)
+ *
+ * Hardware values captured from the live device over 3.3V TTL (2026-12-29):
+ *  - U-Boot 2013.04: "CPU : ZX279127S@A9,Board: ZXIC zx279127sevb",
+ *    1000 MHz, "non secure boot", DDR 256 MiB @1066 Mbps
+ *  - Linux 4.1.25: "Machine model: ZTE ZX279128S",
+ *    /proc/cpuinfo Hardware "ZTE ZX279127S (Device Tree)", ARMv7 Cortex-A9
+ *  - Toshiba TC58NVG1SHTAI0 256 MiB parallel NAND on Denali controller
+ *    (128 KiB eraseblock, 8-bit HW ECC), product_vid 0x00050002 (H60G/H80G family)
+ *  - 4 integrated GE PHYs at MDIO 0x0a/0x0b/0x0c/0x0d (U-Boot `mii info`)
+ *  - PL011 UART @0x94404000, console=ttyAMA0,115200n8
+ *  - No Wi-Fi, no physical USB, GPON optical module GN25L95 (MCU mode)
+ *
+ * First-pass DTS is for initramfs ramboot validation only: partitions mirror
+ * stock /proc/mtd exactly so no vendor/calibration region is disturbed.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+#include "zx279128s.dtsi"
+
+/ {
+	model = "Star-net H80G";
+	compatible = "star,h80g", "zte,zx279128-smp", "zte,zx279128s";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyAMA0,115200n8";
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x10000000>;
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&mdio0 {
+	status = "okay";
+
+	phy_wan: ethernet-phy@a {
+		reg = <0x0a>;
+	};
+
+	phy_lan1: ethernet-phy@b {
+		reg = <0x0b>;
+	};
+
+	phy_lan2: ethernet-phy@c {
+		reg = <0x0c>;
+	};
+
+	phy_lan3: ethernet-phy@d {
+		reg = <0x0d>;
+	};
+};
+
+&eth0 {
+	status = "okay";
+	zte,four-port;
+
+	ethernet-ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			label = "wan";
+			phy-mode = "internal";
+			phy-handle = <&phy_wan>;
+		};
+
+		port@1 {
+			reg = <1>;
+			label = "lan1";
+			phy-mode = "internal";
+			phy-handle = <&phy_lan1>;
+		};
+
+		port@2 {
+			reg = <2>;
+			label = "lan2";
+			phy-mode = "internal";
+			phy-handle = <&phy_lan2>;
+		};
+
+		port@3 {
+			reg = <3>;
+			label = "lan3";
+			phy-mode = "internal";
+			phy-handle = <&phy_lan3>;
+		};
+	};
+};
+
+&nand0 {
+	status = "okay";
+
+	/*
+	 * Exact 256 MiB layout from stock /proc/mtd (erasesize 0x20000).
+	 * Keep mtd indices and vendor/calibration regions untouched.
+	 */
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "whole flash";
+			reg = <0x00000000 0x10000000>;
+			read-only;
+		};
+
+		partition@0-uboot {
+			label = "u-boot";
+			reg = <0x00000000 0x00200000>;
+			read-only;
+		};
+
+		partition@4800000 {
+			label = "parameter tags";
+			reg = <0x04800000 0x00400000>;
+			read-only;
+		};
+
+		partition@200000 {
+			label = "kernel0";
+			reg = <0x00200000 0x02000000>;
+		};
+
+		partition@5400000 {
+			label = "middleware";
+			reg = <0x05400000 0x00400000>;
+			read-only;
+		};
+
+		partition@4c00000 {
+			label = "usercfg";
+			reg = <0x04c00000 0x00800000>;
+			read-only;
+		};
+
+		partition@2200000 {
+			label = "kernel1";
+			reg = <0x02200000 0x02000000>;
+		};
+
+		partition@4200000 {
+			label = "others";
+			reg = <0x04200000 0x00600000>;
+			read-only;
+		};
+
+		partition@5800000 {
+			label = "wlan";
+			reg = <0x05800000 0x00400000>;
+			read-only;
+		};
+
+		partition@5c00000 {
+			label = "upgrademode";
+			reg = <0x05c00000 0x00200000>;
+			read-only;
+		};
+
+		partition@5e00000 {
+			label = "framework";
+			reg = <0x05e00000 0x01000000>;
+			read-only;
+		};
+
+		partition@6e00000 {
+			label = "framework1";
+			reg = <0x06e00000 0x01000000>;
+			read-only;
+		};
+
+		partition@7e00000 {
+			label = "extend";
+			reg = <0x07e00000 0x03000000>;
+		};
+
+		partition@ae00000 {
+			label = "apps";
+			reg = <0x0ae00000 0x05000000>;
+		};
+
+		partition@ff60000 {
+			label = "GN25L95_datas";
+			reg = <0x0ff60000 0x000a0000>;
+			read-only;
+		};
+	};
+};

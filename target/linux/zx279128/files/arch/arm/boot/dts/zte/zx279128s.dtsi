@@ -321,13 +321,11 @@
 		};
 
 		/*
-		 * Denali NAND controller: template residue in the stock DTB
-		 * (0x00d80000/0x07c00000 + 0x00d00000/0x00080000, SPI 20),
-		 * never bound because CONFIG_MTD_NAND_DENALI=n,
-		 * CONFIG_MTD_NAND_ZTE_DENALI=n and CONFIG_ZX_DOUBLE_NAND=n.
-		 * All 128 MiB of flash lives on the spifc SPI-NAND path above.
-		 * Keep this disabled with the survey's reg/interrupt values so
-		 * nobody mistakes the 124 MiB window for a usable controller.
+		 * Denali parallel NAND controller (stock DTB: "denali-nand" at
+		 * 0x00d80000/0x07c00000 + 0x00d00000/0x00080000, SPI 20 + 33).
+		 * ZXHN Z500 uses SPI-NAND via spifc above and leaves this disabled;
+		 * Star-net H80G uses a 256 MiB Toshiba TC58NVG1SHTAI0 on this
+		 * controller and enables it in its board DTS.
 		 */
 		nand0: nand@d80000 {
 			compatible = "denali,denali-nand-dt";

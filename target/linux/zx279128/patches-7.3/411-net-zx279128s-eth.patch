@@ -398,7 +398,7 @@ new file mode 100644
 index 000000000..f993ab2dd
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279128s-main.c
-@@ -0,0 +1,1576 @@
+@@ -0,0 +1,1584 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE zx279128s Ethernet switch and DMA driver
@@ -1645,16 +1645,21 @@ index 000000000..f993ab2dd
 +
 +	struct device_node *ports_np __free(device_node) = NULL;
 +
++	bool four_port = of_property_read_bool(dev->of_node, "zte,four-port");
++	int expected_ports;
++
 +	if (!allow_run)
 +		return -ENODEV;
 +	if (atomic_cmpxchg(&probe_attempted, 0, 1))
 +		return -EALREADY;
 +	if (!of_device_is_compatible(dev->of_node, "zte,zx279128s-ppe") ||
-+	    !of_property_read_bool(dev->of_node, "zte,three-port-only") ||
++	    (!of_property_read_bool(dev->of_node, "zte,three-port-only") &&
++	     !four_port) ||
 +	    of_get_available_child_count(dev->of_node) != 1)
 +		return -EINVAL;
 +	ports_np = of_get_child_by_name(dev->of_node, "ethernet-ports");
-+	if (!ports_np || of_get_available_child_count(ports_np) != 3)
++	expected_ports = four_port ? 4 : 3;
++	if (!ports_np || of_get_available_child_count(ports_np) != expected_ports)
 +		return dev_err_probe(dev, -ENODEV, "no ethernet-ports node\n");
 +
 +	/*
@@ -1662,7 +1667,7 @@ index 000000000..f993ab2dd
 +	 * that is not registered yet.  Get them before the hardware is set
 +	 * up, so that deferring the probe leaves no DMA running.
 +	 */
-+	/* Validate the complete three-port topology before DMA allocation or MMIO. */
++	/* Validate the complete port topology before DMA allocation or MMIO. */
 +	for_each_available_child_of_node_scoped(ports_np, port_np) {
 +		struct device_node *phy_np __free(device_node) = NULL;
 +		struct device_node *mdio_np __free(device_node) = NULL;
@@ -1671,11 +1676,12 @@ index 000000000..f993ab2dd
 +		u32 port, phy_address;
 +
 +		if (of_property_read_u32(port_np, "reg", &port) ||
-+		    (port != 0 && port != 1 && port != 3) ||
++		    port >= ZX_NUM_PORTS || (!four_port && port == 2) ||
 +		    test_and_set_bit(port, &seen_ports))
 +			return -EINVAL;
 +		if (of_property_read_string(port_np, "label", &label) ||
-+		    strcmp(label, port == 0 ? "wan" : port == 1 ? "lan1" : "lan2") ||
++		    strcmp(label, port == 0 ? "wan" : port == 1 ? "lan1" :
++			   port == 2 ? "lan2" : "lan3") ||
 +		    of_get_phy_mode(port_np, &interface) ||
 +		    interface != PHY_INTERFACE_MODE_INTERNAL)
 +			return -EINVAL;
@@ -1705,7 +1711,9 @@ index 000000000..f993ab2dd
 +				return -EINVAL;
 +		__set_bit(port, &have_addr);
 +	}
-+	if (seen_ports != (BIT(0) | BIT(1) | BIT(3)))
++	if (seen_ports != (four_port ?
++	    (BIT(0) | BIT(1) | BIT(2) | BIT(3)) :
++	    (BIT(0) | BIT(1) | BIT(3))))
 +		return -EINVAL;
 +
 +	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
