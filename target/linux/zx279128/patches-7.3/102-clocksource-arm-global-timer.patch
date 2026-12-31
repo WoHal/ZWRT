@@ -1,0 +1,22 @@
+From: ZWRT <zwrt@localhost>
+Subject: clocksource: make ARM_GLOBAL_TIMER selectable without COMPILE_TEST
+
+The ZX279128S uses the Cortex-A9 global timer as clocksource and
+sched_clock (stock kernel: "sched_clock: 64 bits at 500MHz").  The
+Kconfig symbol is hidden behind COMPILE_TEST, so a plain
+CONFIG_ARM_GLOBAL_TIMER=y in the target config is silently dropped by
+olddefconfig and the kernel falls back to 100Hz jiffies, which also
+starves the random pool (crng never initialises, blocking dropbear
+key generation at boot).  Drop the COMPILE_TEST guard.
+
+--- a/drivers/clocksource/Kconfig
++++ b/drivers/clocksource/Kconfig
+@@ -388,7 +388,7 @@
+ 	  allwinner,erratum-unknown1 property is found in the timer node.
+ 
+ config ARM_GLOBAL_TIMER
+-	bool "Support for the ARM global timer" if COMPILE_TEST
++	bool "Support for the ARM global timer"
+ 	select TIMER_OF if OF
+ 	depends on ARM
+ 	help

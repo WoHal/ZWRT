@@ -329,7 +329,8 @@
 		 */
 		nand0: nand@d80000 {
 			compatible = "denali,denali-nand-dt";
-			reg = <0x00d80000 0x07c00000>, <0x00d00000 0x00080000>;
+			reg = <0x00d00000 0x00080000>, <0x00d80000 0x07c00000>;
+			reg-names = "denali_reg", "nand_data";
 			interrupts = <GIC_SPI 20 IRQ_TYPE_LEVEL_HIGH>;
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -460,7 +461,7 @@
 		};
 	};
 
-	reboot {
+	reboot: reboot {
 		compatible = "syscon-reboot";
 		regmap = <&topcrm>;
 		offset = <0x44>;

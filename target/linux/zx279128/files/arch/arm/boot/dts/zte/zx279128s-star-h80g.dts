@@ -41,6 +41,19 @@
 		device_type = "memory";
 		reg = <0x40000000 0x10000000>;
 	};
+
+};
+
+/*
+ * The ZX279127S (chip variant 4) resets by writing 1 to 0xf0400004 (stock
+ * zx279128_restart).  That register is write-only: a read causes an
+ * external abort, so the generic syscon-reboot driver (which does a
+ * read-modify-write through regmap) cannot be used here.  Keep the node
+ * disabled and let the machine restart handler in
+ * arch/arm/mach-zte/zx279128s.c issue the write.
+ */
+&reboot {
+	status = "disabled";
 };
 
 &uart0 {
@@ -49,6 +62,7 @@
 
 &mdio0 {
 	status = "okay";
+	zte,four-port;
 
 	phy_wan: ethernet-phy@a {
 		reg = <0x0a>;
@@ -70,6 +84,11 @@
 &eth0 {
 	status = "okay";
 	zte,four-port;
+	/*
+	 * H80G stock DTB tm@92340000 declares GIC_SPI 36 and 37;
+	 * /proc/interrupts pon_tm fires on GIC hwirq 69 = GIC_SPI 37.
+	 */
+	interrupts = <GIC_SPI 37 IRQ_TYPE_LEVEL_HIGH>;
 
 	ethernet-ports {
 		#address-cells = <1>;

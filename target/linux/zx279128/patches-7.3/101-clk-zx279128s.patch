@@ -2,10 +2,10 @@ Subject: [PATCH] clk: zte: add ZX279128S clock and reset controllers
 
 diff --git a/drivers/clk/clk-zx279128s.c b/drivers/clk/clk-zx279128s.c
 new file mode 100644
-index 000000000..c2d515b5f
+index 000000000..2a74a9471
 --- /dev/null
 +++ b/drivers/clk/clk-zx279128s.c
-@@ -0,0 +1,761 @@
+@@ -0,0 +1,778 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE zx279128s clocks: the top CRM and the CRPMs of the two groups of low
@@ -208,6 +208,15 @@ index 000000000..c2d515b5f
 +					  const struct clk_hw *parent, u8 bit,
 +					  unsigned long flags)
 +{
++	/*
++	 * The boot loader sets up the clock tree for the whole SoC and the
++	 * vendor kernel never gates anything that is not explicitly claimed.
++	 * Several of these gates feed blocks this driver does not model
++	 * (bus fabrics, memories, the NAND flash); disabling them at
++	 * clk_disable_unused() hangs or resets the chip, so keep them on
++	 * regardless of the kernel command line.
++	 */
++	flags |= CLK_IGNORE_UNUSED;
 +	return clk_hw_register_gate_parent_hw(NULL, name, parent, flags, reg,
 +					      bit, 0, &zx_top_lock);
 +}
@@ -216,7 +225,7 @@ index 000000000..c2d515b5f
 +
 +static void __init zx279128s_topcrm_init(struct device_node *np)
 +{
-+	const struct clk_hw *cpu_parents[4], *matrix_parents[4];
++	const struct clk_hw *matrix_parents[4];
 +	struct clk_hw *osc, *lsp, *lsp_500m, *lsp_250m, *lsp_125m, *lsp_100m;
 +	struct clk_hw *audio, *audio_32k, *matrix, *hclk, *pclk, *m200, *m20;
 +	struct clk_hw_onecell_data *data;
@@ -275,14 +284,19 @@ index 000000000..c2d515b5f
 +	if (IS_ERR(audio_32k))
 +		goto err;
 +
-+	cpu_parents[0] = osc;
-+	cpu_parents[1] = lsp_250m;
-+	cpu_parents[2] = lsp_500m;
-+	cpu_parents[3] = hws[ZX279128S_TOP_PLL_A9];
-+	hws[ZX279128S_TOP_CPU] =
-+		clk_hw_register_mux_hws(NULL, "cpu", cpu_parents, 4, 0,
-+					base + TOP_CLK_SEL, TOP_CPU_SEL_SHIFT,
-+					2, CLK_MUX_READ_ONLY, &zx_top_lock);
++	/*
++	 * The boot loader programs the CPU PLL to 1 GHz (the "1000MHZ"
++	 * banner) and the vendor kernel reports the same.  The PLL register
++	 * encoding of this chip does not match the formula above (it yields
++	 * ~13 GHz for the CPU PLL) and TOP_CLK_SEL reads as 0 here, so the
++	 * mux would report the 25 MHz oscillator.  The Cortex-A9 timers
++	 * (global timer, TWD) are clocked at CPU/2 and the kernel derives
++	 * the tick rate from A9_PERIPH; reporting 12.5 MHz instead of
++	 * 500 MHz makes jiffies run 40x too fast.  Model the CPU clock as
++	 * fixed at the rate the boot loader actually runs it at.
++	 */
++	hws[ZX279128S_TOP_CPU] = clk_hw_register_fixed_rate(NULL, "cpu", NULL,
++							    0, 1000000000);
 +	if (IS_ERR(hws[ZX279128S_TOP_CPU]))
 +		goto err;
 +	hws[ZX279128S_TOP_A9_PERIPH] =
@@ -431,10 +445,12 @@ index 000000000..c2d515b5f
 +		return ERR_PTR(-ENOMEM);
 +	if (src)
 +		return devm_clk_hw_register_gate_parent_hw(dev, name, src,
-+							   CLK_SET_RATE_PARENT,
++							   CLK_SET_RATE_PARENT |
++							   CLK_IGNORE_UNUSED,
 +							   reg, LSP_WCLK_EN, 0,
 +							   lock);
-+	return devm_clk_hw_register_gate_parent_data(dev, name, pd, 0, reg,
++	return devm_clk_hw_register_gate_parent_data(dev, name, pd,
++						     CLK_IGNORE_UNUSED, reg,
 +						     LSP_WCLK_EN, 0, lock);
 +}
 +
@@ -449,7 +465,8 @@ index 000000000..c2d515b5f
 +	name = devm_kasprintf(dev, GFP_KERNEL, "%s_pclk", p->name);
 +	if (!name)
 +		return ERR_PTR(-ENOMEM);
-+	return devm_clk_hw_register_gate_parent_data(dev, name, &pclk, 0, reg,
++	return devm_clk_hw_register_gate_parent_data(dev, name, &pclk,
++						     CLK_IGNORE_UNUSED, reg,
 +						     LSP_PCLK_EN, 0, lock);
 +}
 +

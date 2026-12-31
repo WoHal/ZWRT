@@ -2,10 +2,10 @@ Subject: [PATCH] net: ethernet: zte: add ZX279128S PPE Ethernet and switch drive
 
 diff --git a/drivers/net/ethernet/zte/zx279128s-eth.h b/drivers/net/ethernet/zte/zx279128s-eth.h
 new file mode 100644
-index 000000000..7e95c7f30
+index 000000000..42d17761a
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279128s-eth.h
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,444 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * ZTE zx279128s Ethernet switch and DMA driver: registers and shared state
@@ -88,6 +88,12 @@ index 000000000..7e95c7f30
 +#define ZX_TM_CTRL		(ZX_TM_BASE + 0x00)
 +#define  ZX_TM_CTRL_BIT6	BIT(6)		/* set by the vendor code */
 +#define ZX_TM_CONFIG_START	(ZX_TM_BASE + 0x04)
++/* H80G/stock uses this first set of pool pointers; the Z500 register
++ * bank at +0xe8..+0xf8 alone leaves these pointing at U-Boot RAM.
++ */
++#define ZX_TM_TAB0_PTR		(ZX_TM_BASE + 0xc0)
++#define ZX_TM_TAB1_PTR		(ZX_TM_BASE + 0xc4)
++#define ZX_TM_BUF_BASE		(ZX_TM_BASE + 0xc8)
 +#define ZX_TM_TAB0_ADDR		(ZX_TM_BASE + 0xe8)
 +#define ZX_TM_TAB1_ADDR		(ZX_TM_BASE + 0xec)
 +#define ZX_TM_BUF_F0		(ZX_TM_BASE + 0xf0)
@@ -144,12 +150,14 @@ index 000000000..7e95c7f30
 +#define ZX_DMA_CTRL		(ZX_DMA_BASE + 0x00)
 +#define  ZX_DMA_CTRL_EN		GENMASK(19, 16)
 +#define  ZX_DMA_CTRL_BIT21	BIT(21)		/* always set, as in the vendor code */
++#define ZX_DMA_CTRL2		(ZX_DMA_BASE + 0x08)	/* H80G/stock: 0x00ff2001 */
 +#define ZX_DMA_RX_IRQ_TIMER	(ZX_DMA_BASE + 0x30)	/* in 20 ns ticks */
 +#define ZX_DMA_RX_IRQ_FRAMES	(ZX_DMA_BASE + 0x34)
 +#define ZX_DMA_RING_CFG		(ZX_DMA_BASE + 0x3c)
-+#define ZX_DMA_AREA50		(ZX_DMA_BASE + 0x50)	/* 1 MiB area, use unknown */
-+#define ZX_DMA_TX_RING		(ZX_DMA_BASE + 0x60)	/* ring of frames to send */
-+#define ZX_DMA_TX_START		(ZX_DMA_BASE + 0x64)
++#define ZX_DMA_TX_RING		(ZX_DMA_BASE + 0x50)	/* H80G: TX descriptor ring base */
++#define ZX_DMA_TX_START		(ZX_DMA_BASE + 0x54)	/* chip variant 4 doorbell */
++#define ZX_DMA_TX_DONE_V4	(ZX_DMA_BASE + 0x58)	/* chip variant 4 TX done ptr */
++#define ZX_DMA_TX_DONE		(ZX_DMA_BASE + 0x68)	/* chip variant 3 TX done ptr */
 +#define ZX_DMA_RX_QUEUE_CNT(q)	(ZX_DMA_BASE + 0x100 + ((q) * 4))
 +
 +/* Packet processor */
@@ -219,10 +227,12 @@ index 000000000..7e95c7f30
 +
 +/* DMA buffer pool: 4096 buffers x 2048 bytes = 8 MiB */
 +#define ZX_NUM_BUFFERS		4096
++#define ZX_POOLB_MAX_BP		4096
++#define ZX_POOLA_BP_COUNT	1536
 +#define ZX_BUF_SIZE		2048
 +#define ZX_BUF_POOL_SIZE	(ZX_NUM_BUFFERS * ZX_BUF_SIZE)
 +
-+/* Free-index tables (written big-endian u16 per U-Boot convention) */
++/* Free-index tables (written big-endian u16 per vendor convention) */
 +#define ZX_TAB0_ENTRIES		ZX_NUM_BUFFERS
 +#define ZX_TAB1_ENTRIES		512
 +
@@ -241,17 +251,21 @@ index 000000000..7e95c7f30
 +#define ZX_NUM_RX_DESC		1024
 +#define ZX_DESC_SIZE		16	/* bytes per descriptor */
 +
-+/* Layout of the 16 MiB DMA arena */
-+#define ZX_DMA_ARENA_SIZE	0x1000000
-+#define ZX_TAB0_OFFSET		0x800000
-+#define ZX_TAB1_OFFSET		0x808000
-+#define ZX_RX_OFFSET		0xa00000
-+#define ZX_AREA50_OFFSET	0xb00000
-+#define ZX_TX_OFFSET		0xc00000
++/* Layout of the 24 MiB DMA arena (CMA is 32 MiB).  Buffer pools use the
++ * first ~17 MiB; BP tables, exchange rings and descriptor rings each get
++ * their own non-overlapping region (the vendor never aliases them).
++ */
++#define ZX_DMA_ARENA_SIZE	0x1800000
++#define ZX_TAB0_OFFSET		0x1100000	/* tabA -> TM+0xe8, 64 KiB area */
++#define ZX_TAB1_OFFSET		0x1110000	/* tabB -> TM+0xec, 64 KiB area */
++#define ZX_RINGA_OFFSET		0x1120000	/* TM+0xc0, 64 KiB ring area */
++#define ZX_RINGB_OFFSET		0x1130000	/* TM+0xc4, 64 KiB ring area */
++#define ZX_RX_OFFSET		0x1200000
++#define ZX_AREA50_OFFSET	0x1240000
++#define ZX_TX_OFFSET		0x1400000
 +/* RX ring of queue q at ZX_RX_OFFSET + q * 16 KiB (1024 descriptors) */
 +#define ZX_RX_QUEUE_STRIDE	0x4000
 +#define ZX_RX_QUEUES		8
-+#define ZX_DMA_TX_DONE		(ZX_DMA_BASE + 0x68)
 +
 +struct zx_eth_adapter;
 +
@@ -312,9 +326,25 @@ index 000000000..7e95c7f30
 +	dma_addr_t		tab1_dma;
 +
 +	u32			tx_cur_idx;
++	u32			tx_reclaim_idx;
++	u32			tx_bp_free_fail;
 +	u32			tx_pending;
 +	u32			tx_complete_cnt;
 +	u32			tx_done_excess;
++	u32			tx_drop_nolink;
++	u32			tx_port_cnt[ZX_NUM_PORTS];
++	/* TX descriptor template and doorbell options (debugfs txcfg) */
++	u32			tx_w0;
++	u32			tx_w1;
++	u32			tx_w2hi;
++	u32			tx_w3lo;
++	u32			tx_flags;
++	u32			tx_qshift;
++	/* Software copy of the buffer index of each submitted TX descriptor.
++	 * The vendor driver keeps the bp in software too; relying on the
++	 * descriptor is risky if the hardware ever writes it back.
++	 */
++	u16			tx_bp[ZX_NUM_TX_DESC];
 +	u32			bmu_free_slots;
 +	u32			bmu_alloc_fail;
 +	u32			bmu_alloc_late;		/* buffers of timed-out requests */
@@ -327,6 +357,23 @@ index 000000000..7e95c7f30
 +	u32			rx_nobuf_cnt;
 +	u32			rx_rel_fail;
 +	u32			rx_bad_cnt;
++	u32			bmu_dbfree;
++	u32			bmu_free_ok;
++	/* Software ownership bitmap: bit set while a bp is owned by the
++	 * driver (TX in flight or RX descriptor not yet consumed).  Any free
++	 * of a bp whose bit is clear is a duplicate or foreign return and is
++	 * dropped before it can corrupt the BMU free FIFO.
++	 */
++	unsigned long		bp_used[(ZX_NUM_BUFFERS + BITS_PER_LONG - 1) / BITS_PER_LONG];
++	/* Software queue of bp values waiting for a BMU free-FIFO slot
++	 * (BMU+0xdc bits 3..8); flushed from zx_tx_work. */
++	u32			bmu_pending[4096];
++	u32			bmu_pending_head;
++	u32			bmu_pending_tail;
++	/* bp values obtained by a wake-up alloc in zx_tx_work; handed out by
++	 * zx_bmu_alloc_bp before asking the hardware again. */
++	u16			tx_bp_stock[256];
++	u32			tx_bp_cnt;
 +
 +	/* TX ring, BMU buffer allocation and the TX counters */
 +	spinlock_t		tx_lock;
@@ -336,6 +383,16 @@ index 000000000..7e95c7f30
 +	/* MAC counters of all ports, read before their 32 bits wrap */
 +	struct mutex		mib_lock;
 +	struct delayed_work	mib_work;
++	struct delayed_work	tx_work;		/* periodic TX completion reclaim */
++	u32			wd_last_done;
++	unsigned long		wd_last_jiffies;
++	unsigned long		wd_last_recov;
++	u32			tx_recoveries;
++	u32			rx_stride;
++	u32			rx_off;
++	u32			tx_stride;
++	u32			tx_off;
++	u32			reg_off;
 +
 +	/* Hardware flow offload (packet processor NAT) */
 +	struct mutex		ppe_lock;
@@ -395,10 +452,10 @@ index 000000000..7e95c7f30
 +#endif
 diff --git a/drivers/net/ethernet/zte/zx279128s-main.c b/drivers/net/ethernet/zte/zx279128s-main.c
 new file mode 100644
-index 000000000..f993ab2dd
+index 000000000..8b5d82ca0
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279128s-main.c
-@@ -0,0 +1,1584 @@
+@@ -0,0 +1,2152 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE zx279128s Ethernet switch and DMA driver
@@ -436,6 +493,7 @@ index 000000000..f993ab2dd
 +#include <linux/platform_device.h>
 +#include <linux/rtnetlink.h>
 +#include <linux/seq_file.h>
++#include <linux/uaccess.h>
 +
 +#include "zx279128s-eth.h"
 +
@@ -445,6 +503,25 @@ index 000000000..f993ab2dd
 +static atomic_t probe_attempted = ATOMIC_INIT(0);
 +
 +/* ---- BMU helpers --------------------------------------------------- */
++
++/*
++ * Flush software-queued bp values into the BMU free FIFO while it reports
++ * free slots in BMU+0xdc bits 3..8.  Caller holds bmu_free_lock.
++ */
++static void zx_bmu_flush_pending(struct zx_eth_adapter *adapter)
++{
++	while (adapter->bmu_pending_tail != adapter->bmu_pending_head) {
++		u32 val = readl(adapter->base + ZX_BMU_FREE_STATUS);
++
++		if (!(val & ZX_BMU_FREE_SLOTS))
++			break;
++		wmb();
++		writel(adapter->bmu_pending[adapter->bmu_pending_tail & 4095],
++		       adapter->base + ZX_BMU_BUF_FREE);
++		adapter->bmu_pending_tail++;
++		adapter->bmu_free_ok++;
++	}
++}
 +
 +/*
 + * Allocate a buffer from the BMU (caller holds tx_lock).  A request that
@@ -458,6 +535,13 @@ index 000000000..f993ab2dd
 +	void __iomem *base = adapter->base;
 +	u32 val;
 +	int ret;
++	u16 bp;
++
++	if (adapter->tx_bp_cnt) {
++		bp = adapter->tx_bp_stock[--adapter->tx_bp_cnt];
++		set_bit(bp, adapter->bp_used);
++		return bp;
++	}
 +
 +	if (adapter->bmu_alloc_pending) {
 +		if (readl(base + ZX_BMU_BUF_ALLOC) & ZX_BMU_BUF_ALLOC_REQ) {
@@ -468,18 +552,33 @@ index 000000000..f993ab2dd
 +		val = readl(base + ZX_BMU_BUF_ID);
 +		if (val & ZX_BMU_BUF_ID_VALID) {
 +			adapter->bmu_alloc_late++;
-+			return FIELD_GET(ZX_BMU_BUF_ID_BP, val);
++			bp = FIELD_GET(ZX_BMU_BUF_ID_BP, val);
++			if (bp < ZX_NUM_BUFFERS)
++				set_bit(bp, adapter->bp_used);
++			return bp;
 +		}
 +	}
 +
 +	val = readl(base + ZX_BMU_BUF_ALLOC);
-+	writel(val | ZX_BMU_BUF_ALLOC_REQ, base + ZX_BMU_BUF_ALLOC);
++	/* Vendor cputype-4 software pool alloc: clear bits 0 and 2 (bit 2 = HW
++	 * pool request) then set bit 0.  Writing back stale bit 2 selected the
++	 * hardware pool and cross-contaminated the two BMU pools.
++	 */
++	writel((val & ~5u) | 1, base + ZX_BMU_BUF_ALLOC);
 +	ret = readl_poll_timeout_atomic(base + ZX_BMU_BUF_ALLOC, val,
-+					!(val & ZX_BMU_BUF_ALLOC_BUSY), 1, 1000);
++					!(val & 3), 1, 1000);
 +	if (!ret) {
 +		val = readl(base + ZX_BMU_BUF_ID);
-+		if (val & ZX_BMU_BUF_ID_VALID)
-+			return FIELD_GET(ZX_BMU_BUF_ID_BP, val);
++		if (val & ZX_BMU_BUF_ID_VALID) {
++			bp = FIELD_GET(ZX_BMU_BUF_ID_BP, val);
++			if (bp < ZX_NUM_BUFFERS)
++				set_bit(bp, adapter->bp_used);
++			/* the alloc kicked the BMU: let it drain free FIFO */
++			spin_lock_bh(&adapter->bmu_free_lock);
++			zx_bmu_flush_pending(adapter);
++			spin_unlock_bh(&adapter->bmu_free_lock);
++			return bp;
++		}
 +		ret = -ENOSPC;
 +	}
 +
@@ -488,27 +587,105 @@ index 000000000..f993ab2dd
 +	return ret;
 +}
 +
-+static int zx_bmu_free_bp(struct zx_eth_adapter *adapter, u16 bp)
++/*
++ * Return @bp to the BMU free list, setting bit 15 from @jumbo (descriptor
++ * byte 9 bit 0 for RX frames, matching the vendor pon_tm_bmu_free_bp
++ * callers) while keeping bit 16 clear for the software pool.
++ *
++ * Ownership is tracked in adapter->bp_used: a bp can only be returned once
++ * after it was handed out by zx_bmu_alloc_bp().  Returning a bp whose bit
++ * is already clear would push a duplicate/foreign index into the BMU free
++ * FIFO; the hardware then flags the FIFO (BMU+0xdc bit 16) and every later
++ * free times out with free slots 0, leaking buffers until RX starves.
++ * This replaces the old 8-entry history list, which also dropped legitimate
++ * LIFO re-allocations and quietly leaked buffers during every burst.
++ */
++static int zx_bmu_free_bp(struct zx_eth_adapter *adapter, u16 bp, u32 jumbo,
++			  bool tx_owned)
 +{
-+	u32 val;
-+	int ret = 0;
++	u32 val = 0;
++	int i, ret = 0;
 +
-+	spin_lock_bh(&adapter->bmu_free_lock);
-+	if (!adapter->bmu_free_slots) {
-+		ret = readl_poll_timeout_atomic(adapter->base + ZX_BMU_FREE_STATUS,
-+						val, val & ZX_BMU_FREE_SLOTS, 1, 5000);
-+		if (ret) {
-+			adapter->bmu_free_fail++;
-+			goto out;
-+		}
-+		adapter->bmu_free_slots = FIELD_GET(ZX_BMU_FREE_SLOTS, val);
++	if (bp >= ZX_NUM_BUFFERS) {
++		adapter->bmu_dbfree++;
++		return -EINVAL;
 +	}
 +
-+	adapter->bmu_free_slots--;
-+	writel(bp, adapter->base + ZX_BMU_BUF_FREE);
-+out:
++	spin_lock_bh(&adapter->bmu_free_lock);
++	/*
++	 * The ownership bitmap only tracks buffers handed out by
++	 * zx_bmu_alloc_bp() (TX).  RX buffer indices come straight from the
++	 * traffic manager's SW pool and are never in the bitmap, so only
++	 * TX returns are checked there.
++	 */
++	if (tx_owned && !test_and_clear_bit(bp, adapter->bp_used)) {
++		/* Not owned by the driver: duplicate or foreign return. */
++		adapter->bmu_dbfree++;
++		spin_unlock_bh(&adapter->bmu_free_lock);
++		return 0;
++	}
++
++	/* Drain any bp values that were waiting for a free-FIFO slot. */
++	zx_bmu_flush_pending(adapter);
++
++	val = readl(adapter->base + ZX_BMU_FREE_STATUS);
++	if (val & ZX_BMU_FREE_SLOTS) {
++		wmb();
++		writel(bp | ((jumbo & 1) << 15), adapter->base + ZX_BMU_BUF_FREE);
++		adapter->bmu_free_ok++;
++	} else if (adapter->bmu_pending_head - adapter->bmu_pending_tail < 4096) {
++		/* FIFO full: keep the bp and retry from zx_tx_work.  Never
++		 * busy-wait or kick the BMU in here (NAPI/softirq context).
++		 */
++		adapter->bmu_pending[adapter->bmu_pending_head & 4095] =
++			bp | ((jumbo & 1) << 15);
++		adapter->bmu_pending_head++;
++	} else {
++		adapter->bmu_free_fail++;
++		if (tx_owned)
++			set_bit(bp, adapter->bp_used);
++		ret = -ETIMEDOUT;
++	}
 +	spin_unlock_bh(&adapter->bmu_free_lock);
 +	return ret;
++}
++
++/*
++ * The BMU only drains its free FIFO when it receives an allocation
++ * request; during RX-heavy traffic TX allocations are too rare and the
++ * free FIFO fills up (BMU+0xdc bit 16, free slots 0) after ~5000 frees.
++ * Kick it from the TX work timer (process context, tx_lock held): request
++ * one alloc, keep the returned bp in tx_bp_stock for the next transmit.
++ */
++static void zx_bmu_wake_alloc(struct zx_eth_adapter *adapter)
++{
++	void __iomem *base = adapter->base;
++	u32 val;
++	int i;
++	u16 bp;
++
++	if (adapter->tx_bp_cnt >= 256)
++		return;
++	val = readl(base + ZX_BMU_BUF_ALLOC);
++	/* do not collide with an outstanding alloc request */
++	if (val & ZX_BMU_BUF_ALLOC_REQ)
++		return;
++	writel((val & ~5u) | 1, base + ZX_BMU_BUF_ALLOC);
++	for (i = 0; i < 200; i++) {
++		val = readl(base + ZX_BMU_BUF_ALLOC);
++		if (!(val & 3))
++			break;
++		udelay(1);
++	}
++	if (val & 3)
++		return;
++	val = readl(base + ZX_BMU_BUF_ID);
++	if (!(val & ZX_BMU_BUF_ID_VALID))
++		return;
++	bp = FIELD_GET(ZX_BMU_BUF_ID_BP, val);
++	if (bp >= ZX_NUM_BUFFERS)
++		return;
++	adapter->tx_bp_stock[adapter->tx_bp_cnt++] = bp;
 +}
 +
 +/* ---- RX descriptor release ----------------------------------------- */
@@ -841,7 +1018,9 @@ index 000000000..f993ab2dd
 +	writel(0x0f, base + ZX_GLB_PORT_CLK_EN);
 +	zx_pp_init(adapter);
 +
-+	/* 2. Free-buffer index tables */
++	/* 2. Free-buffer index tables and separate exchange ring areas.
++	 * Never alias TM+0xc0..+0xc4 and TM+0xe8..+0xec to the same memory.
++	 */
 +	tab = adapter->tab0;
 +	for (i = 0; i < ZX_TAB0_ENTRIES; i++)
 +		tab[i] = cpu_to_be16(i);
@@ -850,17 +1029,27 @@ index 000000000..f993ab2dd
 +	for (i = 0; i < ZX_TAB1_ENTRIES; i++)
 +		tab[i] = cpu_to_be16(i);
 +
++
++
 +	dma_wmb();
 +	ret = zx_tm_init(adapter);
 +	if (ret)
 +		return dev_err_probe(adapter->dev, ret, "TM table setup timed out\n");
 +
 +	/* 3. Traffic Manager buffer pool */
++	writel((u32)adapter->tab0_dma, base + ZX_TM_TAB0_PTR);
++	writel((u32)adapter->tab1_dma, base + ZX_TM_TAB1_PTR);
++	writel((u32)adapter->buf_pool_dma, base + ZX_TM_BUF_BASE);
 +	writel((u32)adapter->tab0_dma, base + ZX_TM_TAB0_ADDR);
 +	writel((u32)adapter->tab1_dma, base + ZX_TM_TAB1_ADDR);
 +	writel(0x08000800, base + ZX_TM_TAB_LIMIT);
++	writel(0x08000800, base + ZX_TM_BASE + 0xd0);
 +	writel((u32)adapter->buf_pool_dma, base + ZX_TM_BUF_START);
 +	writel((u32)adapter->buf_pool_dma + ZX_BUF_POOL_SIZE, base + ZX_TM_BUF_END);
++	/* Stock variant 4 sets both TM+0xcc and TM+0xf0 to the RX ring base
++	 * (0x4fb4e000).  TM+0xcc was left at the boot loader's value.
++	 */
++	writel((u32)adapter->rx_ring_dma, base + ZX_TM_BASE + 0xcc);
 +	writel((u32)adapter->rx_ring_dma, base + ZX_TM_BUF_F0);
 +	writel(16, base + ZX_TM_CONFIG_START);
 +
@@ -880,18 +1069,44 @@ index 000000000..f993ab2dd
 +	writel(0x00131217, base + ZX_DMA_BASE + 0x388);
 +	writel(readl(base + ZX_TM_CTRL) | ZX_TM_CTRL_BIT6, base + ZX_TM_CTRL);
 +
-+	/* 4. Buffer Management Unit */
++	/* 4. Buffer Management Unit.  Same register set as the vendor
++	 * pon_tm_bmu_init() for chip variant 4:
++	 *   +0x04/+0x08/+0x18/+0x1c = 0x0104c040 (configuration)
++	 *   +0x48 = free-list head/tail of the BPPE pool ({size, 0})
++	 *   +0x4c = 0
++	 *   +0x58 = BPPE pool size in units of 32 buffers minus one
++	 *   +0x5c = 0x100 (free-list limit)
++	 *   +0x60 = free count of the SW pool (buffer count)
++	 *   +0x64 = 0
++	 *   +0x68 = SW pool size in units of 32 buffers minus one
++	 *   +0x6c = 0x100 (free-list limit)
++	 *   +0x70 = 0
++	 * The driver uses one 4096-buffer pool for both, so both pools get
++	 * the full pool size.  Leaving +0x60..+0x70 at the boot loader's
++	 * leftovers (0xa0/0/0x40/1/0x1ff60) and +0x4c = 0x2000000 left the
++	 * hardware free lists inconsistent: after about 80 transmitted
++	 * frames the TM stopped completing TX descriptors (the MAC counter
++	 * showed 81 frames sent while the done counter stayed at 80).
++	 */
 +	writel(0,          base + ZX_BMU_CTRL);
 +	writel(0x0104c040, base + ZX_BMU_CFG1);
 +	writel(0x0104c040, base + ZX_BMU_CFG2);
-+	/* Pool size in units of 32 buffers.  With a 2048-buffer pool the BMU
-+	 * never fills its external free list (BPPE) after a cold NAND boot and
-+	 * runs on its ~64-entry internal cache only.  4096 works.
++	writel(0x0104c040, base + ZX_BMU_BASE + 0x18);
++	writel(0x0104c040, base + ZX_BMU_BASE + 0x1c);
++	/* Pool size values as in the build34 driver (which moves traffic
++	 * reliably): both pools 4096 entries.  The vendor cputype-4
++	 * values (1536/5088) did not work with this driver's fixed-size
++	 * 4096-buffer pool and stalled TX.
 +	 */
 +	writel(ZX_NUM_BUFFERS / 32 - 1, base + ZX_BMU_LIMIT1);
-+	writel(15,         base + ZX_BMU_LIMIT2);
++	writel(0x100,      base + ZX_BMU_LIMIT2);
 +	writel(ZX_NUM_BUFFERS << 16, base + ZX_BMU_THRES1);
-+	writel(0x2000000,  base + ZX_BMU_THRES2);
++	writel(0,          base + ZX_BMU_THRES2);
++	writel(ZX_NUM_BUFFERS << 16, base + ZX_BMU_BASE + 0x60);
++	writel(0,          base + ZX_BMU_BASE + 0x64);
++	writel(ZX_NUM_BUFFERS / 32 - 1, base + ZX_BMU_BASE + 0x68);
++	writel(0x100,      base + ZX_BMU_BASE + 0x6c);
++	writel(0,          base + ZX_BMU_BASE + 0x70);
 +	writel(0,          base + ZX_BMU_BUF_ALLOC);
 +	writel(ZX_BMU_CTRL_EN, base + ZX_BMU_CTRL);
 +
@@ -901,6 +1116,8 @@ index 000000000..f993ab2dd
 +	memset(adapter->tx_ring, 0, ZX_NUM_TX_DESC * ZX_DESC_SIZE);
 +	memset(adapter->rx_ring, 0, ZX_RX_QUEUES * ZX_RX_QUEUE_STRIDE);
 +	adapter->tx_cur_idx = 0;
++	adapter->tx_reclaim_idx = 0;
++	adapter->tx_bp_free_fail = 0;
 +	for (i = 0; i < ZX_RX_QUEUES; i++) {
 +		adapter->rx_cur_idx[i] = 0;
 +		adapter->rx_synced[i] = false;
@@ -909,11 +1126,21 @@ index 000000000..f993ab2dd
 +	adapter->tx_complete_cnt = 0;
 +	adapter->tx_done_excess = 0;
 +	adapter->bmu_free_slots = 0;
++	bitmap_zero(adapter->bp_used, ZX_NUM_BUFFERS);
++	adapter->bmu_pending_head = 0;
++	adapter->bmu_pending_tail = 0;
++	adapter->tx_bp_cnt = 0;
 +
-+	writel((u32)adapter->buf_pool_dma + ZX_AREA50_OFFSET, base + ZX_DMA_AREA50);
++	/* H80G (chip variant 4) DMA setup, matching the vendor
++	 * pon_tm_dma_init() variant-4 branch in plat_zxic_128s:
++	 *   +0x08 |= 0x00c00000, +0x3c = 0x00400040, +0x50 = TX ring base.
++	 * Variant 4 does NOT seed +0x48/+0x58/+0x5c/+0x74; those are live
++	 * hardware ring pointers/counters and the H3600-derived writes used
++	 * previously desynchronised the TX ring.
++	 */
++	writel(readl(base + ZX_DMA_CTRL2) | 0x00c00000, base + ZX_DMA_CTRL2);
 +	writel((u32)adapter->tx_ring_dma, base + ZX_DMA_TX_RING);
 +	writel(0x00400040,             base + ZX_DMA_RING_CFG);
-+	readl(base + ZX_DMA_TX_DONE);
 +
 +	dma_wmb();
 +
@@ -988,16 +1215,45 @@ index 000000000..f993ab2dd
 +			      HRTIMER_MODE_REL);
 +}
 +
++static u32 zx_tx_limit(struct zx_eth_adapter *adapter)
++{
++	/* tx_flags bit 1: vendor limit of 64 pending descriptors */
++	return (adapter->tx_flags & 2) ? 64 : ZX_TX_QUEUE_LIMIT;
++}
++
 +static void zx_tx_reclaim(struct zx_eth_adapter *adapter)
 +{
-+	u32 done = readl(adapter->base + ZX_DMA_TX_DONE) & 0xffff;
++	u32 done = readl(adapter->base + ZX_DMA_TX_DONE_V4) & 0xffff;
 +	u32 n = min(done, adapter->tx_pending);
++	__le32 *ring = (__le32 *)adapter->tx_ring;
++	u32 i;
 +
 +	if (unlikely(done > adapter->tx_pending))
 +		adapter->tx_done_excess += done - adapter->tx_pending;
++
++	/* The vendor driver returns the buffer index of every completed TX
++	 * descriptor to the BMU free list.  Without this the ~64-entry
++	 * hardware allocation cache drains after a few dozen frames and the
++	 * DMA engine stops completing descriptors (TX ring stall).
++	 */
++	for (i = 0; i < n; i++) {
++		u32 idx = adapter->tx_reclaim_idx % ZX_NUM_TX_DESC;
++		/* tx_flags bit 3: take bp from the descriptor instead of the
++		 * software copy (A/B test of hardware write-back behaviour).
++		 * tx_flags bit 2: skip the BMU free entirely (control case).
++		 */
++		u32 bp = (adapter->tx_flags & 8)
++			 ? (le32_to_cpu(ring[idx * (ZX_DESC_SIZE / 4) + 2]) & 0xffff)
++			 : adapter->tx_bp[idx];
++
++		if (!(adapter->tx_flags & 4) && zx_bmu_free_bp(adapter, bp, 0, true))
++			adapter->tx_bp_free_fail++;
++		adapter->tx_reclaim_idx++;
++	}
++
 +	adapter->tx_complete_cnt += n;
 +	adapter->tx_pending -= n;
-+	if (adapter->tx_pending < ZX_TX_QUEUE_LIMIT) {
++	if (adapter->tx_pending < zx_tx_limit(adapter)) {
 +		int p;
 +
 +		for (p = 0; p < ZX_NUM_PORTS; p++)
@@ -1025,6 +1281,21 @@ index 000000000..f993ab2dd
 +		return NETDEV_TX_OK;
 +	}
 +
++	/*
++	 * All ports share one in-order TX ring, and the traffic manager
++	 * keeps a frame queued for a port that has no link: the MAC never
++	 * drains it, and every descriptor behind it waits forever.  The
++	 * kernel still hands frames to a netdev whose carrier is down
++	 * (IPv6 discovery, ARP, routes), so drop them here.  The stock
++	 * driver does the same: it only queues frames while the port is up.
++	 */
++	if (!netif_carrier_ok(netdev)) {
++		adapter->tx_drop_nolink++;
++		dev_kfree_skb_any(skb);
++		dev_dstats_tx_dropped(netdev);
++		return NETDEV_TX_OK;
++	}
++
 +	spin_lock_bh(&adapter->tx_lock);
 +	zx_tx_reclaim(adapter);
 +	/*
@@ -1032,7 +1303,7 @@ index 000000000..f993ab2dd
 +	 * full, but another port's transmit may already be waiting for the
 +	 * lock: give its frame back to the stack.
 +	 */
-+	if (adapter->tx_pending >= ZX_TX_QUEUE_LIMIT) {
++	if (adapter->tx_pending >= zx_tx_limit(adapter)) {
 +		netif_stop_queue(netdev);
 +		zx_tx_kick(adapter);
 +		spin_unlock_bh(&adapter->tx_lock);
@@ -1045,16 +1316,24 @@ index 000000000..f993ab2dd
 +	}
 +	len = skb->len;
 +	bp = zx_bmu_alloc_bp(adapter);
-+	if (bp < 0 || bp >= ZX_NUM_BUFFERS) {
++	if (bp < 0 || bp >= ZX_POOLB_MAX_BP) {
 +		spin_unlock_bh(&adapter->tx_lock);
 +		dev_dstats_tx_dropped(netdev);
 +		dev_kfree_skb_any(skb);
 +		return NETDEV_TX_OK;
 +	}
 +
-+	buf_ptr = (u8 *)adapter->buffer_pool + ((u32)bp * ZX_BUF_SIZE) + 16;
++	/*
++	 * The TM TX buffer reserves a 2-byte internal header before the
++	 * Ethernet frame (verified against stock bee5a2c0..bee5a2f0:
++	 * memcpy(buf + 2, skb->data, len), desc[3] = 3 | (len << 2)).
++	 * RX frames arrive behind a 16-byte header, but TX starts at +2.
++	 */
++	buf_ptr = (u8 *)adapter->buffer_pool + (u32)bp * adapter->tx_stride +
++		  adapter->tx_off;
++	memset(buf_ptr - adapter->tx_off, 0, adapter->tx_off < 16 ? adapter->tx_off : 16);
 +	if (skb_copy_bits(skb, 0, buf_ptr, len)) {
-+		zx_bmu_free_bp(adapter, bp);
++		zx_bmu_free_bp(adapter, bp, 0, true);
 +		spin_unlock_bh(&adapter->tx_lock);
 +		dev_dstats_tx_dropped(netdev);
 +		dev_kfree_skb_any(skb);
@@ -1068,20 +1347,37 @@ index 000000000..f993ab2dd
 +	 * Directed egress to the port's TM queue.  The switch does not
 +	 * forward between ports: the Linux bridge does, one netdev per port.
 +	 */
-+	desc[0] = cpu_to_le32(0x80 | (ZX_PORT_TX_QUEUE(priv->port) << 20));
-+	desc[3] = cpu_to_le32(0x3 | ((len & 0x3fff) << 2));
-+	desc[1] = cpu_to_le32(0x10000);
-+	desc[2] = cpu_to_le32(0x21000000 | ((len & 0x3fff) << 9));
-+
-+	((u8 *)desc)[7] = (u8)((bp & 0x7f) << 1);
-+	((u8 *)desc)[8] = (u8)(bp >> 7);
++	/* H80G/stock TX descriptor layout (verified against the vendor
++	 * firmware's ring): bp is a little-endian u16 at bytes 8-9, with the
++	 * upper halfword of desc[2] fixed at 0x8100, desc[1] = 0x04008000.
++	 */
++	desc[0] = cpu_to_le32(adapter->tx_w0 |
++			      ((ZX_PORT_TX_QUEUE(priv->port) << adapter->tx_qshift) &
++			       0xfff00000));
++	desc[1] = cpu_to_le32(adapter->tx_w1);
++	desc[2] = cpu_to_le32(adapter->tx_w2hi | (bp & 0xffff));
++	desc[3] = cpu_to_le32(adapter->tx_w3lo | ((len & 0x3fff) << 2));
++	adapter->tx_bp[tx_idx] = (u16)bp;
 +
 +	dma_wmb();
++	if (adapter->tx_flags & 1) {
++		/* Vendor soft_insert_tx_1desc() only rings the doorbell when
++		 * DMA+0x1fc & 3 == 0.
++		 */
++		int n;
++
++		for (n = 0; n < 1000; n++) {
++			if (!(readl(base + ZX_DMA_BASE + 0x1fc) & 3))
++				break;
++			cpu_relax();
++		}
++	}
 +	writel(1, base + ZX_DMA_TX_START);
 +
 +	adapter->tx_cur_idx++;
 +	adapter->tx_pending++;
-+	if (adapter->tx_pending >= ZX_TX_QUEUE_LIMIT) {
++	adapter->tx_port_cnt[priv->port]++;
++	if (adapter->tx_pending >= zx_tx_limit(adapter)) {
 +		int p;
 +
 +		for (p = 0; p < ZX_NUM_PORTS; p++)
@@ -1113,104 +1409,89 @@ index 000000000..f993ab2dd
 +	int work_done = 0, q;
 +
 +	for (q = ZX_RX_QUEUES - 1; q >= 0 && work_done < budget; q--) {
-+		u32 avail = readl(adapter->base + ZX_DMA_RX_QUEUE_CNT(q)) & 0xffff;
 +		u32 rel[2] = { 0, 0 };
++		u32 start, k;
 +
-+		while (avail && work_done < budget) {
++		/*
++		 * The per-queue hardware counter in DMA+0x100 is not a
++		 * reliable pending-frame count (it stays frozen while slots
++		 * are held and reads huge/negative values once anything
++		 * backs up).  Drive RX purely from the descriptors: consume
++		 * a slot while its descriptor is valid, and stop at the
++		 * first empty/invalid slot.
++		 *
++		 * The hardware write pointer does not necessarily start at
++		 * slot 0, so until we have seen one valid descriptor step
++		 * forward at most one full ring.  Every skipped slot is
++		 * cleared and counted for release like a consumed one.
++		 */
++		if (!adapter->rx_synced[q]) {
++			start = adapter->rx_cur_idx[q] % ZX_NUM_RX_DESC;
++			for (k = 0; k < ZX_NUM_RX_DESC; k++) {
++				u32 idx = (start + k) % ZX_NUM_RX_DESC;
++				__le32 *d = adapter->rx_ring +
++					    q * ZX_RX_QUEUE_STRIDE +
++					    idx * ZX_DESC_SIZE;
++				u16 b = le16_to_cpu(*(__le16 *)(&d[2]));
++				u16 l = (le32_to_cpu(d[3]) >> 2) & 0x3fff;
++
++				if (b < ZX_NUM_BUFFERS &&
++				    l >= ETH_HLEN && l <= 1536) {
++					adapter->rx_cur_idx[q] = start + k;
++					adapter->rx_resync_cnt++;
++					adapter->rx_synced[q] = true;
++					break;
++				}
++				if (b || l) {
++					/* stale/invalid entry: clear and
++					 * hand the slot back */
++					zx_rx_consume(d, rel);
++				}
++			}
++		}
++
++		while (work_done < budget) {
 +			u32 idx = adapter->rx_cur_idx[q] % ZX_NUM_RX_DESC;
-+			__le32 *desc = adapter->rx_ring + q * ZX_RX_QUEUE_STRIDE +
++			__le32 *desc = adapter->rx_ring +
++				       q * ZX_RX_QUEUE_STRIDE +
 +				       idx * ZX_DESC_SIZE;
 +			u16 bp, len;
 +			int port;
 +			struct sk_buff *skb;
 +			struct net_device *dest_dev;
++			u32 jumbo;
 +
 +			dma_rmb();
-+			bp = (((u8 *)desc)[7] >> 1) | ((u16)((u8 *)desc)[8] << 7);
++			bp = le16_to_cpu(*(__le16 *)(&desc[2]));
 +			len = (le32_to_cpu(desc[3]) >> 2) & 0x3fff;
-+			port = (((u8 *)desc)[6] >> 3) ? ((((u8 *)desc)[6] >> 3) - 1) : 0;
++			jumbo = ((u8 *)desc)[9] & 1;
++			port = (((u8 *)desc)[6] >> 3) ?
++			       ((((u8 *)desc)[6] >> 3) - 1) : 0;
 +
-+			if (bp >= ZX_NUM_BUFFERS || len < ETH_HLEN || len > 1536) {
-+				u32 scan, idx2, found = 0;
-+
-+				if (adapter->rx_synced[q]) {
-+					/*
-+					 * The hardware counted this slot but it
-+					 * holds no frame: it can leave a slot
-+					 * empty (e.g. when it had no buffer).
-+					 * Consume it as the vendor driver does.
-+					 * Waiting for it would leave our index
-+					 * behind the hardware's for good.
-+					 */
-+					adapter->rx_bad_cnt++;
-+					if (net_ratelimit())
-+						dev_warn(adapter->dev,
-+							 "rxq%d: skipping slot %u (%08x %08x %08x %08x), %u pending\n",
-+							 q, idx, le32_to_cpu(desc[0]),
-+							 le32_to_cpu(desc[1]),
-+							 le32_to_cpu(desc[2]),
-+							 le32_to_cpu(desc[3]), avail);
-+					zx_rx_consume(desc, rel);
-+					adapter->rx_cur_idx[q]++;
-+					work_done++;
-+					avail--;
-+					if (bp && bp < ZX_NUM_BUFFERS &&
-+					    zx_bmu_free_bp(adapter, bp))
-+						adapter->bmu_free_fail++;
-+					continue;
-+				}
-+
-+				for (scan = 1; scan < ZX_NUM_RX_DESC; scan++) {
-+					__le32 *d2;
-+					u16 bp2, len2;
-+
-+					idx2 = (idx + scan) % ZX_NUM_RX_DESC;
-+					d2 = adapter->rx_ring + q * ZX_RX_QUEUE_STRIDE +
-+					     idx2 * ZX_DESC_SIZE;
-+					dma_rmb();
-+					bp2 = (((u8 *)d2)[7] >> 1) |
-+					      ((u16)((u8 *)d2)[8] << 7);
-+					len2 = (le32_to_cpu(d2[3]) >> 2) & 0x3fff;
-+					if (bp2 < ZX_NUM_BUFFERS &&
-+					    len2 >= ETH_HLEN && len2 <= 1536) {
-+						found = 1;
-+						break;
-+					}
-+				}
-+				if (!found)
++			if (bp >= ZX_NUM_BUFFERS ||
++			    len < ETH_HLEN || len > 1536) {
++				if (!adapter->rx_synced[q]) {
++					/* no frame ever seen yet */
 +					break;
-+				adapter->rx_cur_idx[q] = idx2;
-+				adapter->rx_resync_cnt++;
-+				continue;
++				}
++				/* Valid frame expected here but the slot is
++				 * empty: ring is caught up, stop this queue. */
++				break;
 +			}
 +			adapter->rx_synced[q] = true;
 +
-+			if (bp == 0) {
-+				adapter->rx_nobuf_cnt++;
-+				zx_rx_consume(desc, rel);
-+				adapter->rx_cur_idx[q]++;
-+				work_done++;
-+				avail--;
-+				continue;
-+			}
-+
 +			/* Aliasing detector: frames from one of our own addresses */
-+			if (len >= ETH_HLEN) {
-+				u8 *d = adapter->buffer_pool + bp * ZX_BUF_SIZE + 16;
++			{
++				u8 *d = adapter->buffer_pool +
++					(u32)bp * adapter->rx_stride +
++					adapter->rx_off;
 +
 +				if (zx_is_own_addr(adapter, d + ETH_ALEN)) {
 +					adapter->rx_alias_cnt++;
 +					zx_rx_consume(desc, rel);
 +					adapter->rx_cur_idx[q]++;
 +					work_done++;
-+					avail--;
-+					/*
-+					 * A frame of our own that the switch
-+					 * sent back still has an RX buffer of
-+					 * its own: return it, or every such
-+					 * frame leaks one BMU buffer.
-+					 */
-+					if (zx_bmu_free_bp(adapter, bp))
++					if (zx_bmu_free_bp(adapter, bp, jumbo, false))
 +						adapter->bmu_free_fail++;
 +					continue;
 +				}
@@ -1222,8 +1503,10 @@ index 000000000..f993ab2dd
 +			skb = napi_alloc_skb(&adapter->napi, len);
 +			if (skb && dest_dev && (dest_dev->flags & IFF_UP)) {
 +				dma_rmb();
-+				memcpy(skb_put(skb, len), adapter->buffer_pool +
-+				       bp * ZX_BUF_SIZE + 16, len);
++				memcpy(skb_put(skb, len),
++				       adapter->buffer_pool +
++				       (u32)bp * adapter->rx_stride +
++				       adapter->rx_off, len);
 +				skb->dev = dest_dev;
 +				skb->protocol = eth_type_trans(skb, dest_dev);
 +				napi_gro_receive(&adapter->napi, skb);
@@ -1238,8 +1521,7 @@ index 000000000..f993ab2dd
 +			zx_rx_consume(desc, rel);
 +			adapter->rx_cur_idx[q]++;
 +			work_done++;
-+			avail--;
-+			if (zx_bmu_free_bp(adapter, bp))
++			if (zx_bmu_free_bp(adapter, bp, jumbo, false))
 +				adapter->bmu_free_fail++;
 +		}
 +		if (rel[0] || rel[1])
@@ -1250,6 +1532,36 @@ index 000000000..f993ab2dd
 +			adapter->rx_rel_fail++;
 +	}
 +	return work_done;
++}
++
++/*
++ * Periodic TX completion worker.
++ *
++ * Reclaim normally runs from NAPI (RX interrupts) and from ndo_start_xmit.
++ * Once the TX queues are stopped (tx_pending at limit) xmit is no longer
++ * called, and if RX has also gone quiet no NAPI poll runs either - the queues
++ * then stay stopped forever even though hardware has completed every
++ * descriptor.  Reclaim on a timer so the queue always drains.
++ */
++static void zx_tx_work(struct work_struct *work)
++{
++	struct zx_eth_adapter *adapter =
++		container_of(to_delayed_work(work), struct zx_eth_adapter, tx_work);
++
++	spin_lock_bh(&adapter->tx_lock);
++	if (adapter->tx_pending) {
++		zx_tx_reclaim(adapter);
++		if (adapter->tx_pending >= zx_tx_limit(adapter))
++			zx_tx_kick(adapter);
++	}
++	spin_lock_bh(&adapter->bmu_free_lock);
++	if (adapter->bmu_pending_tail != adapter->bmu_pending_head &&
++	    !(readl(adapter->base + ZX_BMU_FREE_STATUS) & ZX_BMU_FREE_SLOTS))
++		zx_bmu_wake_alloc(adapter);
++	zx_bmu_flush_pending(adapter);
++	spin_unlock_bh(&adapter->bmu_free_lock);
++	spin_unlock_bh(&adapter->tx_lock);
++	schedule_delayed_work(&adapter->tx_work, msecs_to_jiffies(10));
 +}
 +
 +/* ---- interrupt and NAPI poll -------------------------------------- */
@@ -1274,7 +1586,7 @@ index 000000000..f993ab2dd
 +
 +	spin_lock_bh(&adapter->tx_lock);
 +	zx_tx_reclaim(adapter);
-+	if (adapter->tx_pending >= ZX_TX_QUEUE_LIMIT)
++	if (adapter->tx_pending >= zx_tx_limit(adapter))
 +		zx_tx_kick(adapter);
 +	spin_unlock_bh(&adapter->tx_lock);
 +	work_done = budget ? zx_eth_rx(adapter, budget) : 0;
@@ -1540,11 +1852,11 @@ index 000000000..f993ab2dd
 +	struct zx_eth_adapter *adapter = dev_get_drvdata(s->private);
 +	static const u32 regs[] = {
 +		ZX_TM_TAB0_ADDR, ZX_TM_TAB1_ADDR, ZX_TM_BUF_F0,
-+		ZX_TM_BUF_START, ZX_TM_BUF_END, ZX_BMU_CTRL,
++		ZX_TM_BUF_START, ZX_TM_BUF_END, ZX_TM_INT_STATUS,
++		ZX_TM_INT_MASK, ZX_BMU_CTRL,
 +		ZX_BMU_FREE_STATUS,
-+		ZX_DMA_CTRL, ZX_DMA_RING_CFG,
-+		ZX_DMA_AREA50, ZX_DMA_TX_RING,
-+		ZX_DMA_TX_START,
++		ZX_DMA_CTRL, ZX_DMA_CTRL2, ZX_DMA_RING_CFG,
++		ZX_DMA_TX_RING, ZX_DMA_TX_START, ZX_DMA_BASE + 0x5c,
 +		ZX_RX_REL_CTRL, ZX_RX_REL_DATA,
 +		ZX_MAC_PORT(0), ZX_MAC_PORT(1), ZX_MAC_PORT(2),
 +		ZX_MAC_PORT(3), ZX_MAC_PORT(4),
@@ -1560,16 +1872,22 @@ index 000000000..f993ab2dd
 +	};
 +	int i;
 +
-+	rtnl_lock();
++	if (adapter->tx_flags & 0x40)
++		rtnl_lock();
 +	seq_printf(s, "arena=%pad open_count=%d\n",
 +		   &adapter->buf_pool_dma, adapter->open_count);
-+	seq_printf(s, "tx_submitted=%u tx_completed=%u tx_pending=%u tx_done_excess=%u rx_resync=%u\n",
++	seq_printf(s, "tx_submitted=%u tx_completed=%u tx_pending=%u tx_done_excess=%u tx_drop_nolink=%u rx_resync=%u\n",
 +		   adapter->tx_cur_idx, adapter->tx_complete_cnt,
 +		   adapter->tx_pending, adapter->tx_done_excess,
-+		   adapter->rx_resync_cnt);
-+	seq_printf(s, "rx_alias=%u rx_nobuf=%u rx_rel_fail=%u rx_bad=%u\n",
++		   adapter->tx_drop_nolink, adapter->rx_resync_cnt);
++	seq_printf(s, "tx_port0=%u tx_port1=%u tx_port2=%u tx_port3=%u\n",
++		   adapter->tx_port_cnt[0], adapter->tx_port_cnt[1],
++		   adapter->tx_port_cnt[2], adapter->tx_port_cnt[3]);
++	seq_printf(s, "rx_alias=%u rx_nobuf=%u rx_rel_fail=%u rx_bad=%u bmu_dbfree=%u\n",
 +		   adapter->rx_alias_cnt, adapter->rx_nobuf_cnt,
-+		   adapter->rx_rel_fail, adapter->rx_bad_cnt);
++		   adapter->rx_rel_fail, adapter->rx_bad_cnt,
++		   adapter->bmu_dbfree);
++	seq_printf(s, "bmu_free_ok=%u\n", adapter->bmu_free_ok);
 +	seq_printf(s, "ppe_active=%u ppe_flows=%u ppe_add_skip=%u ppe_add_fail=%u ppe_hits=%u ppe_del_fail=%u\n",
 +		   adapter->ppe_active, adapter->ppe_count,
 +		   adapter->ppe_add_skip, adapter->ppe_add_fail,
@@ -1577,30 +1895,40 @@ index 000000000..f993ab2dd
 +	seq_printf(s, "sw_members=%#x sw_fdb_deleted=%u\n",
 +		   adapter->sw_members,
 +		   adapter->sw_fdb_deleted);
++	seq_printf(s, "tx_reclaim_idx=%u tx_bp_free_fail=%u\n",
++		   adapter->tx_reclaim_idx, adapter->tx_bp_free_fail);
 +	seq_printf(s, "bmu_alloc_fail=%u bmu_alloc_late=%u bmu_free_fail=%u bmu_free_slots=%u\n",
 +		   adapter->bmu_alloc_fail, adapter->bmu_alloc_late,
 +		   adapter->bmu_free_fail, adapter->bmu_free_slots);
 +
-+	for (i = 0; i < 0x100; i += 4)
-+		seq_printf(s, "bmu+%03x=%08x\n", i,
-+			   readl(adapter->base + ZX_BMU_BASE + i));
-+	/* Reading 0x68 (TX done) would clear the count of sent frames */
-+	for (i = 0; i < 0x120; i += 4) {
-+		if (i == 0x68)
-+			continue;
-+		seq_printf(s, "dma+%03x=%08x\n", i,
-+			   readl(adapter->base + ZX_DMA_BASE + i));
++	seq_printf(s, "tx_recoveries=%u bmu_free_status=%08x dma5c=%08x\n",
++		   adapter->tx_recoveries,
++		   readl(adapter->base + ZX_BMU_FREE_STATUS),
++		   readl(adapter->base + ZX_DMA_BASE + 0x5c));
++	if (adapter->tx_flags & 0x40) {
++		for (i = 0; i < 0x100; i += 4)
++			seq_printf(s, "bmu+%03x=%08x\n", i,
++				   readl(adapter->base + ZX_BMU_BASE + i));
 +	}
-+
-+	for (i = 0; i < ARRAY_SIZE(regs); i++)
-+		seq_printf(s, "%06x=%08x\n", regs[i],
-+			   readl(adapter->base + regs[i]));
++	/* Reading 0x58/0x68 (TX done counters) would clear counts the reclaim
++	 * path needs; reading them here used to starve reclaim and stall TX.
++	 */
++	if (adapter->tx_flags & 0x40) {
++		for (i = 0; i < 0x120; i += 4) {
++			if (i == 0x58 || i == 0x68)
++				continue;
++			seq_printf(s, "dma+%03x=%08x\n", i,
++				   readl(adapter->base + ZX_DMA_BASE + i));
++		}
++		for (i = 0; i < ARRAY_SIZE(regs); i++)
++			seq_printf(s, "%06x=%08x\n", regs[i],
++				   readl(adapter->base + regs[i]));
++	}
 +
 +	for (i = 0; i < ZX_RX_QUEUES; i++)
 +		seq_printf(s, "rxq%d count=%u consumed=%u\n", i,
 +			   readl(adapter->base + ZX_DMA_RX_QUEUE_CNT(i)) & 0xffff,
 +			   READ_ONCE(adapter->rx_cur_idx[i]));
-+	mutex_lock(&adapter->mib_lock);
 +	for (i = 0; i < ZX_NUM_PORTS; i++) {
 +		struct net_device *dev = adapter->ports[i];
 +		struct zx_eth_priv *priv;
@@ -1608,7 +1936,6 @@ index 000000000..f993ab2dd
 +		if (!dev)
 +			continue;
 +		priv = netdev_priv(dev);
-+		zx_mib_update(priv);
 +		seq_printf(s, "port%d name=%s hw_rx_ucast=%llu hw_rx_octets=%llu hw_tx_frames=%llu hw_tx_octets=%llu\n",
 +			   i, dev->name,
 +			   priv->mib[ZX_MIB_RX_UCAST],
@@ -1616,22 +1943,301 @@ index 000000000..f993ab2dd
 +			   priv->mib[ZX_MIB_TX_FRAMES],
 +			   priv->mib[ZX_MIB_TX_OCTETS]);
 +	}
-+	mutex_unlock(&adapter->mib_lock);
-+	rtnl_unlock();
++	if (adapter->tx_flags & 0x40)
++		rtnl_unlock();
 +
 +	return 0;
 +}
 +
 +/*
 + * The driver cannot be unbound (suppress_bind_attrs) and has no remove
-+ * function, so the directory stays until reboot.
++ * function, so the directory stays until reboot.  The reinit hook runs
++ * the whole hardware bring-up again on a live system, which clears the
++ * DMA/TM state and lets the driver be tested without a reboot.
 + */
++static int zx_eth_tx_ring_show(struct seq_file *s, void *data)
++{
++	struct zx_eth_adapter *adapter = dev_get_drvdata(s->private);
++	__le32 *ring = adapter->tx_ring;
++	u32 n = min_t(u32, adapter->tx_cur_idx, ZX_NUM_TX_DESC);
++	u32 i;
++
++	rtnl_lock();
++	seq_printf(s, "tx_cur_idx=%u tx_pending=%u dma+5c=%08x dma+50=%08x\n",
++		   adapter->tx_cur_idx, adapter->tx_pending,
++		   readl(adapter->base + ZX_DMA_TX_RING + 0x0c),
++		   readl(adapter->base + ZX_DMA_TX_RING));
++	for (i = 0; i < n; i++) {
++		u32 w0 = le32_to_cpu(ring[i * 4]);
++
++		if (!w0)
++			continue;
++		seq_printf(s, "%4u q=%u w0=%08x w1=%08x w2=%08x w3=%08x\n", i,
++			   (w0 >> 20) & 0xfff, w0,
++			   le32_to_cpu(ring[i * 4 + 1]),
++			   le32_to_cpu(ring[i * 4 + 2]),
++			   le32_to_cpu(ring[i * 4 + 3]));
++	}
++	rtnl_unlock();
++	return 0;
++}
++
++static void zx_eth_reinit(struct zx_eth_adapter *adapter)
++{
++	void __iomem *base = adapter->base;
++	bool was_open = adapter->open_count > 0;
++	int i;
++
++	rtnl_lock();
++	hrtimer_cancel(&adapter->tx_timer);
++	if (was_open) {
++		writel(~0, base + ZX_TM_INT_MASK);
++		napi_disable(&adapter->napi);
++		synchronize_irq(adapter->irq);
++	}
++	for (i = 0; i < ZX_NUM_PORTS; i++)
++		if (adapter->ports[i])
++			netif_tx_disable(adapter->ports[i]);
++
++	zx_hw_init(adapter);
++
++	for (i = 0; i < ZX_NUM_PORTS; i++) {
++		struct net_device *dev = adapter->ports[i];
++
++		if (dev && netif_running(dev)) {
++			zx_port_set_speed(adapter, i, SPEED_1000, DUPLEX_FULL);
++			zx_port_enable(adapter, i, true);
++		}
++	}
++	mutex_lock(&adapter->ppe_lock);
++	zx_update_mac_tables(adapter);
++	mutex_unlock(&adapter->ppe_lock);
++	if (was_open) {
++		zx_dma_enable(adapter, true);
++		napi_enable(&adapter->napi);
++		writel(~ZX_TM_INT_RX, base + ZX_TM_INT_MASK);
++	}
++	for (i = 0; i < ZX_NUM_PORTS; i++)
++		if (adapter->ports[i])
++			netif_tx_wake_all_queues(adapter->ports[i]);
++	rtnl_unlock();
++}
++
++static ssize_t zx_eth_reinit_write(struct file *file,
++				   const char __user *ubuf, size_t count,
++				   loff_t *ppos)
++{
++	zx_eth_reinit(file->private_data);
++	return count;
++}
++
++static int zx_eth_reinit_open(struct inode *inode, struct file *file)
++{
++	file->private_data = inode->i_private;
++	return 0;
++}
++
++static const struct file_operations zx_eth_reinit_fops = {
++	.owner	= THIS_MODULE,
++	.open	= zx_eth_reinit_open,
++	.write	= zx_eth_reinit_write,
++	.llseek	= noop_llseek,
++};
++
++/* Runtime RX/TX slot geometry knobs for on-hardware A/B verification. */
++static int zx_eth_geom_show(struct seq_file *s, void *data)
++{
++	struct zx_eth_adapter *adapter = s->private;
++
++	seq_printf(s, "rx_stride=%u rx_off=%u tx_stride=%u tx_off=%u\n",
++		   adapter->rx_stride, adapter->rx_off,
++		   adapter->tx_stride, adapter->tx_off);
++	return 0;
++}
++
++static int zx_eth_geom_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, zx_eth_geom_show, inode->i_private);
++}
++
++static ssize_t zx_eth_geom_write(struct file *file, const char __user *ubuf,
++				 size_t count, loff_t *ppos)
++{
++	struct seq_file *s = file->private_data;
++	struct zx_eth_adapter *adapter = s->private;
++	char buf[64];
++	u32 v[4];
++	int n;
++
++	if (count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	n = sscanf(buf, "%u %u %u %u", &v[0], &v[1], &v[2], &v[3]);
++	if (n == 4) {
++		adapter->rx_stride = v[0];
++		adapter->rx_off = v[1];
++		adapter->tx_stride = v[2];
++		adapter->tx_off = v[3];
++	}
++	return count;
++}
++
++static const struct file_operations zx_eth_geom_fops = {
++	.owner		= THIS_MODULE,
++	.open		= zx_eth_geom_open,
++	.read		= seq_read,
++	.write		= zx_eth_geom_write,
++	.llseek		= seq_lseek,
++	.release	= single_release,
++};
++
++/* Explicit single-register read: write offset (e.g. 0x3400dc for BMU+0xdc), read value. */
++static int zx_eth_reg_show(struct seq_file *s, void *data)
++{
++	struct zx_eth_adapter *adapter = s->private;
++
++	seq_printf(s, "0x%05x = 0x%08x\n", adapter->reg_off,
++		   readl(adapter->base + adapter->reg_off));
++	return 0;
++}
++
++static int zx_eth_reg_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, zx_eth_reg_show, inode->i_private);
++}
++
++static ssize_t zx_eth_reg_write(struct file *file, const char __user *ubuf,
++				size_t count, loff_t *ppos)
++{
++	struct zx_eth_adapter *adapter = file->private_data;
++	char buf[32];
++	unsigned int off;
++
++	if (count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	if (sscanf(buf, "%i", &off) != 1)
++		return -EINVAL;
++	if (off >= 0x40000)
++		return -EINVAL;
++	adapter->reg_off = off;
++	return count;
++}
++
++static const struct file_operations zx_eth_reg_fops = {
++	.owner		= THIS_MODULE,
++	.open		= zx_eth_reg_open,
++	.read		= seq_read,
++	.write		= zx_eth_reg_write,
++	.llseek		= seq_lseek,
++	.release	= single_release,
++};
++
++static int zx_eth_txcfg_show(struct seq_file *s, void *data)
++{
++	struct zx_eth_adapter *adapter = s->private;
++
++	seq_printf(s, "w0=%08x w1=%08x w2hi=%08x w3lo=%08x flags=%x qshift=%u\n",
++		   adapter->tx_w0, adapter->tx_w1, adapter->tx_w2hi,
++		   adapter->tx_w3lo, adapter->tx_flags, adapter->tx_qshift);
++	return 0;
++}
++
++static int zx_eth_txcfg_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, zx_eth_txcfg_show, inode->i_private);
++}
++
++static ssize_t zx_eth_txcfg_write(struct file *file, const char __user *ubuf,
++				  size_t count, loff_t *ppos)
++{
++	struct seq_file *s = file->private_data;
++	struct zx_eth_adapter *adapter = s->private;
++	char buf[128];
++	u32 v[6];
++	int n;
++
++	if (count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	n = sscanf(buf, "%x %x %x %x %x %x", &v[0], &v[1], &v[2], &v[3],
++		   &v[4], &v[5]);
++	if (n >= 4) {
++		adapter->tx_w0 = v[0];
++		adapter->tx_w1 = v[1];
++		adapter->tx_w2hi = v[2];
++		adapter->tx_w3lo = v[3];
++		adapter->tx_flags = n > 4 ? v[4] : 0;
++		adapter->tx_qshift = n > 5 ? v[5] : 20;
++	}
++	return count;
++}
++
++static const struct file_operations zx_eth_txcfg_fops = {
++	.owner		= THIS_MODULE,
++	.open		= zx_eth_txcfg_open,
++	.read		= seq_read,
++	.write		= zx_eth_txcfg_write,
++	.llseek		= seq_lseek,
++	.release	= single_release,
++};
++
++/* Runtime escape hatch: return one buffer index to the BMU free list.
++ * Used to confirm the free-list is what gates TX completion, and to
++ * recover a stalled ring without rebooting.  echo <hex> > tx_free
++ */
++static ssize_t zx_eth_tx_free_write(struct file *file,
++				    const char __user *ubuf, size_t count,
++				    loff_t *ppos)
++{
++	struct zx_eth_adapter *adapter = file->private_data;
++	char buf[32];
++	u32 bp;
++
++	if (count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	if (sscanf(buf, "%x", &bp) != 1)
++		return -EINVAL;
++	if (zx_bmu_free_bp(adapter, (u16)bp, 0, true))
++		return -EIO;
++	return count;
++}
++
++static int zx_eth_tx_free_open(struct inode *inode, struct file *file)
++{
++	file->private_data = inode->i_private;
++	return 0;
++}
++
++static const struct file_operations zx_eth_tx_free_fops = {
++	.owner	= THIS_MODULE,
++	.open	= zx_eth_tx_free_open,
++	.write	= zx_eth_tx_free_write,
++	.llseek	= noop_llseek,
++};
++
 +static void zx_eth_debugfs_init(struct zx_eth_adapter *adapter)
 +{
 +	struct dentry *dir = debugfs_create_dir(dev_name(adapter->dev), NULL);
 +
 +	debugfs_create_devm_seqfile(adapter->dev, "dma_state", dir,
 +				    zx_eth_dma_state_show);
++	debugfs_create_devm_seqfile(adapter->dev, "tx_ring", dir,
++				    zx_eth_tx_ring_show);
++	debugfs_create_file("reinit", 0200, dir, adapter, &zx_eth_reinit_fops);
++	debugfs_create_file("txcfg", 0600, dir, adapter, &zx_eth_txcfg_fops);
++	debugfs_create_file("geom", 0600, dir, adapter, &zx_eth_geom_fops);
++	debugfs_create_file("reg", 0600, dir, adapter, &zx_eth_reg_fops);
++	debugfs_create_file("tx_free", 0200, dir, adapter, &zx_eth_tx_free_fops);
 +}
 +
 +static int zx_eth_probe(struct platform_device *pdev)
@@ -1730,6 +2336,15 @@ index 000000000..f993ab2dd
 +
 +	adapter->dev = dev;
 +	spin_lock_init(&adapter->tx_lock);
++	adapter->tx_w0 = 0x80;
++	adapter->tx_w1 = 0x04008000;
++	adapter->tx_w2hi = 0x81000000;
++	adapter->tx_w3lo = 0x3;
++	/* Vendor behaviour: cap pending descriptors at 64 and only ring the
++	 * doorbell when DMA+0x1fc & 3 is clear.
++	 */
++	adapter->tx_flags = 3;
++	adapter->tx_qshift = 20;
 +	spin_lock_init(&adapter->bmu_free_lock);
 +	mutex_init(&adapter->ppe_lock);
 +	spin_lock_init(&adapter->trap_lock);
@@ -1753,7 +2368,7 @@ index 000000000..f993ab2dd
 +		goto err_hashtable;
 +	}
 +	if (adapter->buf_pool_dma < 0x40000000ULL ||
-+	    adapter->buf_pool_dma + ZX_DMA_ARENA_SIZE > 0x48000000ULL ||
++	    adapter->buf_pool_dma + ZX_DMA_ARENA_SIZE > 0x50000000ULL ||
 +	    !IS_ALIGNED(adapter->buf_pool_dma, PAGE_SIZE)) {
 +		ret = -ERANGE;
 +		goto err_dma;
@@ -1767,6 +2382,13 @@ index 000000000..f993ab2dd
 +	adapter->rx_ring_dma = adapter->buf_pool_dma + ZX_RX_OFFSET;
 +	adapter->tx_ring = adapter->buffer_pool + ZX_TX_OFFSET;
 +	adapter->tx_ring_dma = adapter->buf_pool_dma + ZX_TX_OFFSET;
++
++	adapter->rx_stride = ZX_BUF_SIZE;
++	adapter->rx_off = 16;
++	adapter->tx_stride = ZX_BUF_SIZE;
++	adapter->tx_off = 2;
++	adapter->wd_last_jiffies = jiffies;
++	adapter->wd_last_recov = jiffies;
 +
 +	ret = zx_hw_init(adapter);
 +	if (ret)
@@ -1902,6 +2524,8 @@ index 000000000..f993ab2dd
 +	platform_set_drvdata(pdev, adapter);
 +
 +	zx_sw_init(adapter);
++	INIT_DELAYED_WORK(&adapter->tx_work, zx_tx_work);
++	schedule_delayed_work(&adapter->tx_work, msecs_to_jiffies(20));
 +	schedule_delayed_work(&adapter->mib_work, ZX_MIB_INTERVAL);
 +
 +	zx_eth_debugfs_init(adapter);
@@ -1959,6 +2583,7 @@ index 000000000..f993ab2dd
 +	rtnl_unlock();
 +	cancel_work_sync(&adapter->sw_work);
 +	cancel_delayed_work_sync(&adapter->mib_work);
++	cancel_delayed_work_sync(&adapter->tx_work);
 +
 +	zx_hw_reset(adapter);
 +}
